@@ -343,6 +343,214 @@ class TestGetDynamicSchema(unittest.TestCase):
         self.assertIn("id", schemas["TestMod"]["properties"])
 
     @patch('tap_zoho_crm.schema.metrics.http_request_timer')
+    def test_get_dynamic_schema_force_includes_hidden_replication_key(self, mock_timer):
+        """
+        A hidden (display_type == 3) Modified_Time field must still be present in
+        the generated schema's properties, and replication must stay INCREMENTAL,
+        instead of leaving a dangling 'properties'/Modified_Time metadata breadcrumb.
+        """
+        mock_timer.return_value.__enter__ = MagicMock(return_value=MagicMock())
+        mock_timer.return_value.__exit__ = MagicMock(return_value=False)
+
+        modules_resp = {
+            "modules": [
+                {"api_name": "Product_PriceBook_Relation__s", "viewable": True, "api_supported": True}
+            ]
+        }
+        fields_resp = {
+            "fields": [
+                {
+                    "api_name": "id",
+                    "visible": True,
+                    "view_type": {"view": True},
+                    "virtual_field": False,
+                    "display_type": 1,
+                    "data_type": "text",
+                    "json_type": "string"
+                },
+                {
+                    "api_name": "Modified_Time",
+                    "visible": True,
+                    "view_type": {"view": True},
+                    "virtual_field": False,
+                    "display_type": 3,
+                    "data_type": "datetime",
+                    "json_type": "string"
+                }
+            ]
+        }
+
+        mock_client = MagicMock()
+        mock_client.base_url = "https://www.zohoapis.com/crm/v8"
+        mock_client.make_request.side_effect = [modules_resp, fields_resp]
+
+        schemas, field_metadata = get_dynamic_schema(mock_client)
+
+        stream = "Product_PriceBook_Relation__s"
+        self.assertIn("Modified_Time", schemas[stream]["properties"])
+
+        from singer import metadata as singer_metadata
+        mdata_map = singer_metadata.to_map(field_metadata[stream])
+        self.assertEqual(
+            mdata_map.get((), {}).get("forced-replication-method"), "INCREMENTAL"
+        )
+        self.assertEqual(
+            mdata_map.get(("properties", "Modified_Time"), {}).get("inclusion"), "automatic"
+        )
+
+    @patch('tap_zoho_crm.schema.metrics.http_request_timer')
+    def test_get_dynamic_schema_force_includes_virtual_replication_key(self, mock_timer):
+        """A virtual-field Modified_Time must still be present in generated properties."""
+        mock_timer.return_value.__enter__ = MagicMock(return_value=MagicMock())
+        mock_timer.return_value.__exit__ = MagicMock(return_value=False)
+
+        modules_resp = {
+            "modules": [
+                {"api_name": "TestMod", "viewable": True, "api_supported": True}
+            ]
+        }
+        fields_resp = {
+            "fields": [
+                {
+                    "api_name": "id",
+                    "visible": True,
+                    "view_type": {"view": True},
+                    "virtual_field": False,
+                    "display_type": 1,
+                    "data_type": "text",
+                    "json_type": "string"
+                },
+                {
+                    "api_name": "Modified_Time",
+                    "visible": True,
+                    "view_type": {"view": True},
+                    "virtual_field": True,
+                    "display_type": 1,
+                    "data_type": "datetime",
+                    "json_type": "string"
+                }
+            ]
+        }
+
+        mock_client = MagicMock()
+        mock_client.base_url = "https://www.zohoapis.com/crm/v8"
+        mock_client.make_request.side_effect = [modules_resp, fields_resp]
+
+        schemas, _ = get_dynamic_schema(mock_client)
+
+        self.assertIn("Modified_Time", schemas["TestMod"]["properties"])
+
+    @patch('tap_zoho_crm.schema.metrics.http_request_timer')
+    def test_get_dynamic_schema_metadata_breadcrumbs_resolve_to_properties(self, mock_timer):
+        """
+        Every 'properties'-breadcrumb the tap writes must resolve to an actual key
+        in the generated schema's properties, regardless of field visibility.
+        """
+        mock_timer.return_value.__enter__ = MagicMock(return_value=MagicMock())
+        mock_timer.return_value.__exit__ = MagicMock(return_value=False)
+
+        modules_resp = {
+            "modules": [
+                {"api_name": "TestMod", "viewable": True, "api_supported": True}
+            ]
+        }
+        fields_resp = {
+            "fields": [
+                {
+                    "api_name": "id",
+                    "visible": True,
+                    "view_type": {"view": True},
+                    "virtual_field": False,
+                    "display_type": 1,
+                    "data_type": "text",
+                    "json_type": "string"
+                },
+                {
+                    "api_name": "Modified_Time",
+                    "visible": False,
+                    "view_type": {"view": True},
+                    "virtual_field": False,
+                    "display_type": 1,
+                    "data_type": "datetime",
+                    "json_type": "string"
+                },
+                {
+                    "api_name": "Name",
+                    "visible": True,
+                    "view_type": {"view": True},
+                    "virtual_field": False,
+                    "display_type": 1,
+                    "data_type": "text",
+                    "json_type": "string"
+                }
+            ]
+        }
+
+        mock_client = MagicMock()
+        mock_client.base_url = "https://www.zohoapis.com/crm/v8"
+        mock_client.make_request.side_effect = [modules_resp, fields_resp]
+
+        schemas, field_metadata = get_dynamic_schema(mock_client)
+
+        stream = "TestMod"
+        properties = schemas[stream]["properties"]
+        for entry in field_metadata[stream]:
+            breadcrumb = entry["breadcrumb"]
+            if breadcrumb and breadcrumb[0] == "properties":
+                self.assertIn(
+                    breadcrumb[1], properties,
+                    msg=f"Breadcrumb {breadcrumb} does not resolve to a schema property"
+                )
+
+    @patch('tap_zoho_crm.schema.get_replication_and_primary_key')
+    @patch('tap_zoho_crm.schema.metrics.http_request_timer')
+    def test_get_dynamic_schema_falls_back_to_full_table_if_replication_key_still_missing(
+            self, mock_timer, mock_get_rep_and_pk):
+        """
+        Safety net: if the computed replication key somehow doesn't end up in the
+        generated properties (e.g. a future bug elsewhere), get_dynamic_schema must
+        fall back to FULL_TABLE instead of writing a dangling metadata breadcrumb.
+        """
+        mock_timer.return_value.__enter__ = MagicMock(return_value=MagicMock())
+        mock_timer.return_value.__exit__ = MagicMock(return_value=False)
+        # Simulate a replication key that doesn't correspond to any field in module_metadata.
+        mock_get_rep_and_pk.return_value = ("Nonexistent_Field", "id")
+
+        modules_resp = {
+            "modules": [
+                {"api_name": "TestMod", "viewable": True, "api_supported": True}
+            ]
+        }
+        fields_resp = {
+            "fields": [
+                {
+                    "api_name": "id",
+                    "visible": True,
+                    "view_type": {"view": True},
+                    "virtual_field": False,
+                    "display_type": 1,
+                    "data_type": "text",
+                    "json_type": "string"
+                }
+            ]
+        }
+
+        mock_client = MagicMock()
+        mock_client.base_url = "https://www.zohoapis.com/crm/v8"
+        mock_client.make_request.side_effect = [modules_resp, fields_resp]
+
+        with patch('tap_zoho_crm.schema.LOGGER') as mock_logger:
+            _, field_metadata = get_dynamic_schema(mock_client)
+
+        from singer import metadata as singer_metadata
+        mdata_map = singer_metadata.to_map(field_metadata["TestMod"])
+        self.assertEqual(
+            mdata_map.get((), {}).get("forced-replication-method"), "FULL_TABLE"
+        )
+        self.assertNotIn(("properties", "Nonexistent_Field"), mdata_map)
+        mock_logger.warning.assert_called_once()
+
+    @patch('tap_zoho_crm.schema.metrics.http_request_timer')
     def test_get_dynamic_schema_skips_non_viewable_modules(self, mock_timer):
         """Modules that are not viewable or not api_supported are excluded."""
         mock_timer.return_value.__enter__ = MagicMock(return_value=MagicMock())

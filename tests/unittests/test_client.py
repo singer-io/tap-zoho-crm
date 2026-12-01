@@ -239,6 +239,35 @@ class TestRaiseForErrorPaths(unittest.TestCase):
             raise_for_error(resp)
 
 
+class TestIsSkippableErrorResponse(unittest.TestCase):
+    """Tests for is_skippable_error_response()."""
+
+    def test_true_for_oauth_scope_mismatch(self):
+        from tap_zoho_crm.client import is_skippable_error_response
+        self.assertTrue(is_skippable_error_response({"code": "OAUTH_SCOPE_MISMATCH"}))
+
+    def test_true_for_feature_not_enabled(self):
+        from tap_zoho_crm.client import is_skippable_error_response
+        self.assertTrue(is_skippable_error_response({"code": "FEATURE_NOT_ENABLED"}))
+
+    def test_true_for_no_permission_case_insensitive(self):
+        from tap_zoho_crm.client import is_skippable_error_response
+        self.assertTrue(is_skippable_error_response({"code": "no_permission"}))
+
+    def test_false_for_legitimate_empty_response(self):
+        from tap_zoho_crm.client import is_skippable_error_response
+        self.assertFalse(is_skippable_error_response({}))
+
+    def test_false_for_legitimate_data_response(self):
+        from tap_zoho_crm.client import is_skippable_error_response
+        self.assertFalse(is_skippable_error_response({"data": [{"id": "1"}]}))
+
+    def test_false_for_non_dict_input(self):
+        from tap_zoho_crm.client import is_skippable_error_response
+        self.assertFalse(is_skippable_error_response(None))
+        self.assertFalse(is_skippable_error_response([]))
+
+
 class TestWaitIfRetryAfter(unittest.TestCase):
     """Tests for wait_if_retry_after() backoff handler."""
 

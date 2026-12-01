@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 import json
 from typing import Any, Dict, Tuple, List, Iterator
+from tap_zoho_crm.client import is_skippable_error_response
 from tap_zoho_crm.exceptions import ZohoCRMForbiddenError, ZohoCRMUnauthorizedError
 from singer import (
     Transformer,
@@ -203,7 +204,11 @@ class BaseStream(ABC):
     def check_access(self) -> bool:
         """
         Verify that the API credentials have read access to this stream.
-        Returns True if accessible, False if a 403 Forbidden error is raised.
+        Returns True if accessible, False if a 403 Forbidden error is raised,
+        or if make_request() returns one of the "skippable" error payloads
+        (OAUTH_SCOPE_MISMATCH, FEATURE_NOT_ENABLED, NO_PERMISSION) without
+        raising at all - otherwise such streams would stay in the catalog and
+        sync() would treat the error payload as an empty dataset.
         Child streams always return True (access is governed by the parent check).
         This means children are never flagged by the access-check loop in _apply_access_checks();
         their removal from the catalog is handled separately by _prune_inaccessible_children().
@@ -212,7 +217,7 @@ class BaseStream(ABC):
             return True
 
         try:
-            self.client.make_request(
+            response = self.client.make_request(
                 self.http_method,
                 self.url_endpoint,
                 self.params,
@@ -220,7 +225,6 @@ class BaseStream(ABC):
                 body=json.dumps(self.data_payload),
                 path=self.path,
             )
-            return True
         except (ZohoCRMForbiddenError, ZohoCRMUnauthorizedError) as exc:
             LOGGER.warning(
                 "Unauthorized Stream: %s, excluding from catalog. HTTP-Error-Message: '%s'",
@@ -228,6 +232,16 @@ class BaseStream(ABC):
                 str(exc),
             )
             return False
+
+        if is_skippable_error_response(response):
+            LOGGER.warning(
+                "Unauthorized Stream: %s, excluding from catalog. HTTP-Error-Message: '%s'",
+                self.__class__.__name__,
+                response.get("message") or response.get("code"),
+            )
+            return False
+
+        return True
 
     def get_url_endpoint(self, parent_obj: Dict = None) -> str:
         """

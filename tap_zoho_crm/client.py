@@ -24,6 +24,32 @@ REQUEST_TIMEOUT = 300
 REFRESH_URL = "https://accounts.zoho.com/oauth/v2/token"
 DEFAULT_EXPIRY_TIME_IN_SECONDS = 3600
 
+# Errors Zoho returns with a 4xx status that make_request() intentionally does
+# NOT raise for (raise_for_error logs and returns, so the caller gets the raw
+# error payload back as if it were a successful response). Callers that need
+# to tell these apart from real data/empty responses (e.g. discovery access
+# probes) should use is_skippable_error_response().
+SKIPPABLE_ERRORS = {
+    (401, "OAUTH_SCOPE_MISMATCH"): "The OAuth token does not have the required scope to access the stream.",
+    (400, "FEATURE_NOT_ENABLED"): "The stream is not available for sync with the current account scope.",
+    (400, "NO_PERMISSION"): "The stream is not available for sync; permission denied to access the module.",
+}
+SKIPPABLE_ERROR_CODES = {code for (_, code) in SKIPPABLE_ERRORS}
+
+
+def is_skippable_error_response(response_json: Optional[Dict[str, Any]]) -> bool:
+    """
+    Returns True if `response_json` is one of the "skippable" Zoho CRM error
+    payloads (see SKIPPABLE_ERRORS) that make_request() returns instead of
+    raising. Legitimate empty/204 responses (e.g. {} or {"data": []}) have no
+    "code" field matching SKIPPABLE_ERROR_CODES and are correctly reported as
+    not skippable.
+    """
+    if not isinstance(response_json, dict):
+        return False
+    return response_json.get("code", "").upper() in SKIPPABLE_ERROR_CODES
+
+
 def raise_for_error(response: requests.Response) -> None:
     """Raises the associated response exception. Takes in a response object,
     checks the status code, and throws the associated exception based on the
@@ -44,12 +70,6 @@ def raise_for_error(response: requests.Response) -> None:
     error_status = response_json.get("status", "").lower()
     error_type = response_json.get("error", "").upper()
     error_desc = response_json.get("error_description", "").lower()
-
-    SKIPPABLE_ERRORS = {
-        (401, "OAUTH_SCOPE_MISMATCH"): "The OAuth token does not have the required scope to access the stream.",
-        (400, "FEATURE_NOT_ENABLED"): "The stream is not available for sync with the current account scope.",
-        (400, "NO_PERMISSION"): "The stream is not available for sync; permission denied to access the module.",
-    }
 
     RETRYABLE_ERRORS = {
         (

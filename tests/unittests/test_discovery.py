@@ -2,8 +2,13 @@ import unittest
 from unittest.mock import patch, MagicMock
 from singer.catalog import Catalog
 
-from tap_zoho_crm.discover import discover, _apply_access_checks, _prune_inaccessible_children
-from tap_zoho_crm.exceptions import ZohoCRMForbiddenError
+from tap_zoho_crm.discover import (
+    discover,
+    _apply_access_checks,
+    _prune_inaccessible_children,
+    _get_zoho_error_code,
+)
+from tap_zoho_crm.exceptions import ZohoCRMForbiddenError, ZohoCRMBadRequestError
 from tap_zoho_crm.streams import STREAMS
 
 
@@ -22,6 +27,13 @@ def _make_stream_cls(accessible=True, parent=""):
     _MockStreamCls.__init__ = __init__
     _MockStreamCls.check_access = check_access
     return _MockStreamCls
+
+
+def _make_bad_request_error(message, code):
+    """Helper: build a ZohoCRMBadRequestError whose response.json() yields `code`."""
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"code": code}
+    return ZohoCRMBadRequestError(message, mock_response)
 
 
 class TestApplyAccessChecks(unittest.TestCase):
@@ -295,11 +307,15 @@ class TestCheckAccess(unittest.TestCase):
 
         with patch("tap_zoho_crm.discover.STREAMS", mock_streams):
             with patch("tap_zoho_crm.discover.LOGGER"):
-                # Leads succeeds, Deals is forbidden, CustomModule succeeds
+                # Leads: fields OK, records OK.
+                # Deals: fields forbidden (excluded before the records probe).
+                # CustomModule: fields OK, records OK.
                 client.make_request.side_effect = [
-                    {"fields": []},  # Leads OK
-                    ZohoCRMForbiddenError("403"),  # Deals forbidden
-                    {"fields": []},  # CustomModule OK
+                    {"fields": []},  # Leads fields OK
+                    {"data": []},    # Leads records OK
+                    ZohoCRMForbiddenError("403"),  # Deals fields forbidden
+                    {"fields": []},  # CustomModule fields OK
+                    {"data": []},    # CustomModule records OK
                 ]
                 _apply_access_checks(client, schemas, field_metadata)
 
@@ -308,6 +324,145 @@ class TestCheckAccess(unittest.TestCase):
         self.assertIn("Leads", schemas)
         self.assertNotIn("Deals", schemas)
         self.assertIn("CustomModule", schemas)
+
+    def test_dynamic_module_excluded_when_records_endpoint_not_supported(self):
+        """
+        A module whose field-metadata describe succeeds but whose records-listing
+        endpoint returns a 400 NOT_SUPPORTED (e.g. analytics-only modules) is
+        excluded from the catalog instead of surfacing the failure during sync().
+        """
+        client = MagicMock()
+        client.base_url = "https://www.zohoapis.com/crm/v8"
+
+        schemas = {
+            "currencies": {"type": "object", "properties": {}},
+            "Email_Analytics": {"type": "object", "properties": {}},
+        }
+        field_metadata = {"currencies": [], "Email_Analytics": []}
+
+        mock_streams = {"currencies": _make_stream_cls(accessible=True)}
+
+        with patch("tap_zoho_crm.discover.STREAMS", mock_streams):
+            with patch("tap_zoho_crm.discover.LOGGER") as mock_logger:
+                client.make_request.side_effect = [
+                    {"fields": []},  # describe succeeds
+                    _make_bad_request_error(
+                        "HTTP-error-code: 400, Error: the given module is not supported in api",
+                        "NOT_SUPPORTED",
+                    ),
+                ]
+                _apply_access_checks(client, schemas, field_metadata)
+                mock_logger.warning.assert_any_call(
+                    "Unauthorized Stream: %s, excluding from catalog. HTTP-Error-Message: '%s'",
+                    "Email_Analytics",
+                    "HTTP-error-code: 400, Error: the given module is not supported in api",
+                )
+
+        self.assertIn("currencies", schemas)
+        self.assertNotIn("Email_Analytics", schemas)
+        self.assertNotIn("Email_Analytics", field_metadata)
+
+    def test_dynamic_module_other_400_is_not_masked(self):
+        """
+        A 400 whose error code isn't NOT_SUPPORTED is re-raised instead of being
+        silently treated as a capability gap, so unrelated problems aren't masked.
+        """
+        client = MagicMock()
+        client.base_url = "https://www.zohoapis.com/crm/v8"
+
+        schemas = {
+            "currencies": {"type": "object", "properties": {}},
+            "Leads": {"type": "object", "properties": {}},
+        }
+        field_metadata = {"currencies": [], "Leads": []}
+
+        mock_streams = {"currencies": _make_stream_cls(accessible=True)}
+
+        with patch("tap_zoho_crm.discover.STREAMS", mock_streams):
+            with patch("tap_zoho_crm.discover.LOGGER"):
+                client.make_request.side_effect = [
+                    {"fields": []},  # describe succeeds
+                    _make_bad_request_error("Some other bad request", "INVALID_QUERY"),
+                ]
+                with self.assertRaises(ZohoCRMBadRequestError):
+                    _apply_access_checks(client, schemas, field_metadata)
+
+    def test_dynamic_module_records_probe_skipped_when_fields_forbidden(self):
+        """When the describe probe fails, the records-endpoint probe is never made."""
+        client = MagicMock()
+        client.base_url = "https://www.zohoapis.com/crm/v8"
+
+        schemas = {
+            "currencies": {"type": "object", "properties": {}},
+            "Deals": {"type": "object", "properties": {}},
+        }
+        field_metadata = {"currencies": [], "Deals": []}
+
+        mock_streams = {"currencies": _make_stream_cls(accessible=True)}
+
+        with patch("tap_zoho_crm.discover.STREAMS", mock_streams):
+            with patch("tap_zoho_crm.discover.LOGGER"):
+                client.make_request.side_effect = [ZohoCRMForbiddenError("403")]
+                _apply_access_checks(client, schemas, field_metadata)
+
+        self.assertEqual(client.make_request.call_count, 1)
+        self.assertIn("currencies", schemas)
+        self.assertNotIn("Deals", schemas)
+
+    def test_dynamic_module_excluded_when_records_endpoint_forbidden(self):
+        """
+        A module whose describe probe succeeds but whose records-listing probe
+        is itself forbidden (403) is excluded, distinct from the describe-probe
+        403 path handled above.
+        """
+        client = MagicMock()
+        client.base_url = "https://www.zohoapis.com/crm/v8"
+
+        schemas = {
+            "currencies": {"type": "object", "properties": {}},
+            "Leads": {"type": "object", "properties": {}},
+        }
+        field_metadata = {"currencies": [], "Leads": []}
+
+        mock_streams = {"currencies": _make_stream_cls(accessible=True)}
+
+        with patch("tap_zoho_crm.discover.STREAMS", mock_streams):
+            with patch("tap_zoho_crm.discover.LOGGER") as mock_logger:
+                client.make_request.side_effect = [
+                    {"fields": []},  # describe succeeds
+                    ZohoCRMForbiddenError("403 on records endpoint"),
+                ]
+                _apply_access_checks(client, schemas, field_metadata)
+                mock_logger.warning.assert_any_call(
+                    "Unauthorized Stream: %s, excluding from catalog. HTTP-Error-Message: '%s'",
+                    "Leads",
+                    "403 on records endpoint",
+                )
+
+        self.assertIn("currencies", schemas)
+        self.assertNotIn("Leads", schemas)
+
+
+class TestGetZohoErrorCode(unittest.TestCase):
+    """Tests for _get_zoho_error_code()."""
+
+    def test_returns_empty_string_when_no_response(self):
+        """Returns "" when the exception has no response attached."""
+        exc = ZohoCRMBadRequestError("no response attached")
+        self.assertEqual(_get_zoho_error_code(exc), "")
+
+    def test_returns_empty_string_when_response_json_raises(self):
+        """Returns "" when response.json() itself raises (e.g. non-JSON body)."""
+        mock_response = MagicMock()
+        mock_response.json.side_effect = ValueError("not valid json")
+        exc = ZohoCRMBadRequestError("bad body", mock_response)
+        self.assertEqual(_get_zoho_error_code(exc), "")
+
+    def test_returns_uppercased_code_from_response(self):
+        """Returns the 'code' field from the response JSON, uppercased."""
+        exc = _make_bad_request_error("x", "not_supported")
+        self.assertEqual(_get_zoho_error_code(exc), "NOT_SUPPORTED")
+
 
 SAMPLE_SCHEMA = {
     "type": "object",

@@ -1,20 +1,96 @@
-from typing import Dict
+from typing import Dict, List
 import singer
 from singer import metadata
 from singer.catalog import Catalog, CatalogEntry, Schema
 from tap_zoho_crm.schema import get_static_schemas, get_dynamic_schema
 from tap_zoho_crm.client import Client
 from tap_zoho_crm.streams import STREAMS
-from tap_zoho_crm.exceptions import ZohoCRMForbiddenError
+from tap_zoho_crm.exceptions import ZohoCRMForbiddenError, ZohoCRMBadRequestError
 
 LOGGER = singer.get_logger()
+NOT_SUPPORTED_ERROR_CODE = "NOT_SUPPORTED"
+
+
+def _get_zoho_error_code(exc: Exception) -> str:
+    """
+    Safely extract the Zoho CRM error 'code' from a ZohoCRMError's underlying
+    HTTP response, e.g. 'NOT_SUPPORTED'. Returns "" if unavailable.
+    """
+    response = getattr(exc, "response", None)
+    if response is None:
+        return ""
+    try:
+        return response.json().get("code", "").upper()
+    except Exception:
+        return ""
+
+
+def _probe_dynamic_modules(client: Client, dynamic_modules: List[str]) -> List[str]:
+    """
+    Probe each dynamic CRM module for two separate capabilities: the field-metadata
+    describe endpoint (permission to read the module's schema) and the records
+    listing endpoint (the module actually supports being synced). A module can
+    pass the first and fail the second, e.g. analytics-only modules that are
+    describable but return a 400 NOT_SUPPORTED when listed as records.
+    Only the NOT_SUPPORTED 400 is treated as a capability gap; any other 400
+    from the records probe is re-raised since it likely indicates a genuine,
+    unrelated problem that shouldn't be silently masked as inaccessibility.
+    Returns the list of module names that should be excluded from the catalog.
+    """
+    inaccessible_modules = []
+    for module_name in dynamic_modules:
+        try:
+            client.make_request(
+                "GET",
+                f"{client.base_url}/settings/fields",
+                params={"module": module_name}
+            )
+            # Successful response indicates the module's field metadata is accessible
+        except ZohoCRMForbiddenError as exc:
+            LOGGER.warning(
+                "Unauthorized Stream: %s, excluding from catalog. HTTP-Error-Message: '%s'",
+                module_name, str(exc)
+            )
+            inaccessible_modules.append(module_name)
+            continue
+
+        try:
+            client.make_request(
+                "GET",
+                f"{client.base_url}/{module_name}",
+                # "fields" is required by Zoho's records-list API for these
+                # modules (see IncrementalStream/FullTableStream get_records(),
+                # which always sends it); "id" is always present per
+                # get_dynamic_schema's guarantee, making it a safe minimal probe.
+                params={"per_page": 1, "fields": "id"}
+            )
+            # Successful response indicates the module's records endpoint is usable
+        except ZohoCRMForbiddenError as exc:
+            LOGGER.warning(
+                "Unauthorized Stream: %s, excluding from catalog. HTTP-Error-Message: '%s'",
+                module_name, str(exc)
+            )
+            inaccessible_modules.append(module_name)
+        except ZohoCRMBadRequestError as exc:
+            if _get_zoho_error_code(exc) != NOT_SUPPORTED_ERROR_CODE:
+                # Only a NOT_SUPPORTED 400 indicates a module-capability gap;
+                # any other 400 is an unrelated problem and should not be masked.
+                raise
+            LOGGER.warning(
+                "Unauthorized Stream: %s, excluding from catalog. HTTP-Error-Message: '%s'",
+                module_name, str(exc)
+            )
+            inaccessible_modules.append(module_name)
+
+    return inaccessible_modules
 
 
 def _apply_access_checks(client: Client, schemas: dict, field_metadata: dict) -> None:
     """
     Probe each stream for read access and remove inaccessible streams
     (and their children) from schemas and field_metadata in place.
-    Probes both static (STREAMS) and dynamic CRM module streams.
+    Probes both static (STREAMS) and dynamic CRM module streams - dynamic
+    module probing is handled by _probe_dynamic_modules().
     Note: check_access() always returns True for child streams, so this loop
     effectively identifies only inaccessible parent streams by design.
     Child stream removal is handled separately by _prune_inaccessible_children().
@@ -34,20 +110,7 @@ def _apply_access_checks(client: Client, schemas: dict, field_metadata: dict) ->
         for stream_name in schemas.keys()
         if stream_name not in STREAMS
     ]
-    for module_name in dynamic_modules:
-        try:
-            response = client.make_request(
-                "GET",
-                f"{client.base_url}/settings/fields",
-                params={"module": module_name}
-            )
-            # Successful response indicates the module is accessible
-        except ZohoCRMForbiddenError as exc:
-            LOGGER.warning(
-                f"Dynamic module '{module_name}' is not accessible and will be excluded. "
-                f"HTTP-Error-Message: '{str(exc)}'"
-            )
-            inaccessible_streams.append(module_name)
+    inaccessible_streams.extend(_probe_dynamic_modules(client, dynamic_modules))
 
     for stream_name in inaccessible_streams:
         schemas.pop(stream_name, None)

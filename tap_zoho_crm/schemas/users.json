@@ -25,7 +25,7 @@
                 "boolean"
             ]
         },
-        "Shift_Effective_From__s": {
+        "$shift_effective_from": {
             "type": [
                 "null",
                 "string"
@@ -33,12 +33,6 @@
             "format": "date-time"
         },
         "Currency": {
-            "type": [
-                "null",
-                "string"
-            ]
-        },
-        "Preferred_Currency__s": {
             "type": [
                 "null",
                 "string"
@@ -87,27 +81,6 @@
             ]
         },
         "created_time": {
-            "type": [
-                "null",
-                "string"
-            ],
-            "format": "date-time"
-        },
-        "Confirmed_Time__s": {
-            "type": [
-                "null",
-                "string"
-            ],
-            "format": "date-time"
-        },
-        "Invited_Time__s": {
-            "type": [
-                "null",
-                "string"
-            ],
-            "format": "date-time"
-        },
-        "Status_Updated_Time__s": {
             "type": [
                 "null",
                 "string"
@@ -166,46 +139,6 @@
                 }
             }
         },
-        "Invited_By__s": {
-            "type": [
-                "null",
-                "object"
-            ],
-            "properties": {
-                "name": {
-                    "type": [
-                        "null",
-                        "string"
-                    ]
-                },
-                "id": {
-                    "type": [
-                        "null",
-                        "string"
-                    ]
-                }
-            }
-        },
-        "Status_Updated_By__s": {
-            "type": [
-                "null",
-                "object"
-            ],
-            "properties": {
-                "name": {
-                    "type": [
-                        "null",
-                        "string"
-                    ]
-                },
-                "id": {
-                    "type": [
-                        "null",
-                        "string"
-                    ]
-                }
-            }
-        },
         "zuid": {
             "type": [
                 "null",
@@ -232,12 +165,6 @@
             "format": "date-time"
         },
         "sort_order_preference__s": {
-            "type": [
-                "null",
-                "string"
-            ]
-        },
-        "distance_preference__s": {
             "type": [
                 "null",
                 "string"
@@ -387,7 +314,7 @@
                 "string"
             ]
         },
-        "Current_Shift__s": {
+        "$current_shift": {
             "type": [
                 "null",
                 "string"
@@ -503,7 +430,7 @@
             ],
             "format": "date-time"
         },
-        "Next_Shift__s": {
+        "$next_shift": {
             "type": [
                 "null",
                 "string"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+  * Fixed discovery 400s from hidden/excluded replication-key fields leaving dangling metadata.[#12](https://github.com/singer-io/tap-zoho-crm/pull/12)
+  * Discovery now probes each dynamic module's records endpoint, excluding NOT_SUPPORTED modules.
+
 ## 0.2.0
   * 403-inaccessible streams are now excluded from the catalog during discovery instead of failing entirely. [#9](https://github.com/singer-io/tap-zoho-crm/pull/9)
   * Added unit tests for discovery access-check behavior.

@@ -76,6 +76,49 @@ class TestSchemaFunctions(unittest.TestCase):
         self.assertEqual(should_include_field(field, expected_pk_field="pk"), expected)
 
     @parameterized.expand([
+        (
+            "hidden_replication_key",
+            {
+                "api_name": "Modified_Time",
+                "visible": True,
+                "view_type": {"view": True},
+                "virtual_field": False,
+                "display_type": 3
+            },
+        ),
+        (
+            "virtual_replication_key",
+            {
+                "api_name": "Modified_Time",
+                "visible": True,
+                "view_type": {"view": True},
+                "virtual_field": True,
+                "display_type": 1
+            },
+        ),
+        (
+            "non_visible_replication_key",
+            {
+                "api_name": "Modified_Time",
+                "visible": False,
+                "view_type": {"view": True},
+                "virtual_field": False,
+                "display_type": 1
+            },
+        ),
+    ])
+    def test_should_include_field_true_for_replication_key(self, name, field):
+        """
+        should_include_field should return True for the replication key field
+        even if it would otherwise be excluded (hidden/virtual/non-visible).
+        """
+        self.assertTrue(
+            should_include_field(
+                field, expected_pk_field="pk", expected_replication_key="Modified_Time"
+            )
+        )
+
+    @parameterized.expand([
         ("explicit_rep_key_and_id_pk",
             "ModA", [{"api_name": "Modified_Time"}, {"api_name": "id"}], "Modified_Time", "id"),
         ("only_created_date",

@@ -93,15 +93,27 @@ def get_static_schemas() -> Tuple[Dict, Dict]:
     return schemas, field_metadata
 
 
-def should_include_field(field: Dict, expected_pk_field: str) -> bool:
+def should_include_field(
+        field: Dict,
+        expected_pk_field: str,
+        expected_replication_key: Optional[str] = None
+    ) -> bool:
     """
     Determine whether a Zoho CRM field should be included in the schema.
     These criteria are based on Zoho CRM field properties to ensure only relevant,
     user-visible, and non-virtual fields are included in the schema.
+
+    The primary key and replication key fields are always included, even if they
+    would otherwise be excluded (e.g. hidden/virtual/non-viewable), because the
+    tap's metadata always references them regardless of visibility. Excluding
+    either from the schema would leave a metadata breadcrumb pointing at a
+    non-existent property, which fails downstream schema validation.
     """
     api_name = field.get("api_name")
 
-    if api_name == expected_pk_field:
+    if api_name == expected_pk_field or (
+        expected_replication_key is not None and api_name == expected_replication_key
+    ):
         return True
 
     return (
@@ -257,7 +269,7 @@ def get_dynamic_schema(client: Client) -> Tuple[Dict, Dict]:
             continue
 
         for field in module_metadata:
-            if should_include_field(field, pk_field):
+            if should_include_field(field, pk_field, replication_key):
                 field_name = field.get("api_name")
                 property_schema = field_to_property_schema(field)
                 properties[field_name] = property_schema
@@ -265,6 +277,17 @@ def get_dynamic_schema(client: Client) -> Tuple[Dict, Dict]:
         if "id" not in properties:
             properties["id"] = {"type": ["null", "string"]}
             pk_field = "id"
+
+        if replication_key and replication_key not in properties:
+            # Should not happen now that should_include_field always force-includes
+            # the replication key, but guard against it anyway: a replication key
+            # metadata breadcrumb pointing at a missing property fails downstream
+            # schema validation, so fall back to FULL_TABLE instead of emitting it.
+            LOGGER.warning(
+                f"Replication key '{replication_key}' for module '{module}' is not "
+                f"present in the generated schema. Falling back to FULL_TABLE."
+            )
+            replication_key = None
 
         module_schema = {
             "type": "object",

@@ -4,7 +4,7 @@ from setuptools import setup, find_packages
 
 
 setup(name="tap-zoho-crm",
-      version="0.1.0",
+      version="0.3.0",
       description="Singer.io tap for extracting data from Zoho-CRM API",
       author="Stitch",
       url="http://singer.io",
